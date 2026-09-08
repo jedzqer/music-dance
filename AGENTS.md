@@ -31,6 +31,7 @@ There are no tests, linting, or type-checking configured.
 - `src/lyrics.js` — Embedded lyrics extraction (ID3, FLAC, WAV) and LRC parsing.
 - `src/media.js` — Album art extraction and dominant color palette computation.
 - `src/playlist.js` — Playlist class (next/prev/shuffle, folder loading via IPC).
+- `src/visualizerManager.js` — Preset SDK host bridge: injects `$musicDance` into the sandboxed preset iframe, including the `PlayerBar` base class presets extend to declare which player controls they implement. Computes missing required controls (`playPause`/`prev`/`next`/`seek`/`settings`) so the host can render a fallback control bar containing only the missing ones.
 - `src/particles.js` — Particle system (max 250), spawned on beats.
 
 **Electron layer**:

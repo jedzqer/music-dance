@@ -258,6 +258,14 @@
         }
         .controls button:hover { background: rgba(255,255,255,0.1); }
         .controls .icon { width: 22px; height: 22px; }
+
+        /* ─── 兜底控制栏：预设漏实现控件时只显示缺失项，容器随控件数自动收缩 ─── */
+        .controls.fallback-mode {
+            height: auto; width: auto; min-height: 0;
+            justify-content: center; padding: 8px 7px;
+        }
+        .controls.fallback-mode .vol-wrap { display: none; }
+        .controls.fallback-mode.idle { opacity: 0; pointer-events: none; }
         .vol-wrap { display: flex; flex-direction: column; align-items: center; gap: 8px; }
         .vol-icon { color: rgba(255,255,255,0.5); width: 16px; height: 16px; }
         #volume-slider {
@@ -374,6 +382,12 @@
             transform: translate(-8px, 8px);
         }
         body.layout-two .controls.visible { transform: translate(0, 0); }
+        body.layout-two .controls.fallback-mode {
+            width: auto; height: auto; min-width: 0;
+            padding: 10px 16px; gap: 14px;
+            left: 50%; transform: translate(-50%, 8px);
+        }
+        body.layout-two .controls.fallback-mode.visible { transform: translate(-50%, 0); }
         body.layout-two .vol-wrap { flex-direction: row; gap: 10px; }
         body.layout-two #volume-slider {
             -webkit-appearance: auto; appearance: auto; width: 96px; height: 24px;
@@ -418,7 +432,8 @@
             body.layout-two .cover-art { width: 96px; border-radius: 16px; }
             body.layout-two .lyrics-panel { bottom: 96px; }
             body.layout-two .lyrics-header { right: 62px; top: 22px; width: calc(100vw - 172px); }
-            body.layout-two .controls { width: calc(100vw - 28px); left: 14px; bottom: 14px; padding-left: 16px; padding-right: 16px; }
+            body.layout-two .controls:not(.fallback-mode) { width: calc(100vw - 28px); left: 14px; bottom: 14px; padding-left: 16px; padding-right: 16px; }
+            body.layout-two .controls.fallback-mode { bottom: 14px; }
             body.layout-two .progress-container { left: 30px; bottom: 70px; width: calc(100vw - 60px); }
             body.layout-two .progress-container:hover { left: 30px; bottom: 69px; width: calc(100vw - 60px); }
         }

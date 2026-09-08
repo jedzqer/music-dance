@@ -151,16 +151,55 @@ window.$musicDance.controls.setVolume(0.8); // 调节音量 (0~1)
 如果想实现纯净无干扰的全屏体验，可调用原生 UI 控制接口隐藏宿主默认部件（切换预设或按 `Esc` 会自动恢复）：
 
 ```javascript
-window.$musicDance.ui.registerSettingsButton();
 window.$musicDance.ui.setNativeUI({
-  controls: false,     // 隐藏底部控制栏
+  controls: false,     // 隐藏播放控制栏（需先申报控件，见下一节）
   lyrics: false,       // 隐藏右侧歌词面板
-  progressBar: false,  // 隐藏底部进度条
+  progressBar: false,  // 隐藏宿主进度条
   coverArt: false      // 隐藏左上角专辑封面部件
 });
-
-// 自定义设置按钮应调用：window.$musicDance.ui.openSettings()
 ```
+
+> `registerSettingsButton()` 为 v2.0 遗留兼容 API，等效于只申报了 `settings` 一个控件。新预设请改用下一节的 `PlayerBar`。
+
+### 4. 自定义播放栏 (`PlayerBar`)
+
+把 `controls` 设为 `false` 就等于接管了播放栏，此时必须继承 `PlayerBar` 并在 `build()` 里**申报自己实现了哪些控件**。宿主据此计算缺失项，只把缺失的控件显示为兜底控制栏（无操作 4 秒后自动隐藏），并弹出中文提示指明缺了哪个。
+
+必需控件共 5 项：`playPause`、`prev`、`next`、`seek`、`settings`。可选控件：`volume`、`mode`、`playlist`。
+
+> ⚠️ SDK 在 iframe 加载完成**之后**才注入，所以 `extends sdk.PlayerBar` **不能写在脚本顶层**，必须放在 `musicdance-ready` 回调 / `initVisualizer()` 内。
+
+```javascript
+function initVisualizer() {
+  const sdk = window.$musicDance;
+
+  class MyBar extends sdk.PlayerBar {
+    build() {
+      btnPlay.addEventListener('click', () => this.togglePlay());
+      btnPrev.addEventListener('click', () => this.prev());
+      btnNext.addEventListener('click', () => this.next());
+      btnSettings.addEventListener('click', () => this.openSettings());
+      seekBar.addEventListener('click', (e) => {
+        const rect = seekBar.getBoundingClientRect();
+        this.seek((e.clientX - rect.left) / rect.width * (this._duration || 0));
+      });
+      // 未实现的控件请省略该键，宿主会用兜底栏补上
+      return { playPause: btnPlay, prev: btnPrev, next: btnNext, seek: seekBar, settings: btnSettings };
+    }
+    // 基类已代为订阅事件，子类只重写需要的钩子
+    onPlayStateChange(isPlaying) { btnPlay.textContent = isPlaying ? '⏸' : '▶'; }
+    onProgress(currentTime, duration) {
+      this._duration = duration || 0;
+      seekFill.style.width = duration ? `${currentTime / duration * 100}%` : '0%';
+    }
+  }
+
+  new MyBar().mount();
+  sdk.ui.setNativeUI({ controls: false, lyrics: false, progressBar: false, coverArt: false });
+}
+```
+
+完整字段表、生命周期钩子与兜底栏行为见 [`API.md` 第 6 节](./API.md)；可运行示例见 [`boilerplate/index.html`](./boilerplate/index.html)。
 
 ---
 

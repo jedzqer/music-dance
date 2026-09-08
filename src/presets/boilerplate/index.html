@@ -149,6 +149,23 @@
             -webkit-backdrop-filter: blur(16px);
             border: 1px solid rgba(255, 255, 255, 0.12);
         }
+        /* 自定义进度条：申报 seek 控件所必需，点击/拖动跳转播放进度 */
+        .custom-seek {
+            width: min(420px, 70vw);
+            height: 6px;
+            border-radius: 3px;
+            background: rgba(255, 255, 255, 0.16);
+            cursor: pointer;
+            position: relative;
+        }
+        .custom-seek-fill {
+            position: absolute;
+            left: 0; top: 0; bottom: 0;
+            width: 0%;
+            border-radius: 3px;
+            background: linear-gradient(to right, #4facfe, #00f2fe);
+            pointer-events: none;
+        }
         .ctrl-btn {
             background: rgba(255, 255, 255, 0.08);
             border: 1px solid rgba(255, 255, 255, 0.15);
@@ -216,8 +233,11 @@
         </div>
     </div>
 
-    <!-- 底部示例自定义播放控制栏（演示 SDK 反向控制能力） -->
+    <!-- 底部示例自定义播放控制栏（演示 SDK 反向控制能力 + PlayerBar 控件申报） -->
     <div class="bottom-panel">
+        <div class="custom-seek" id="seek-bar" title="播放进度">
+            <div class="custom-seek-fill" id="seek-fill"></div>
+        </div>
         <div class="custom-controls">
             <button class="ctrl-btn" id="btn-prev" title="上一首">⏮</button>
             <button class="ctrl-btn play-btn" id="btn-toggle" title="播放/暂停">▶</button>
@@ -244,7 +264,9 @@
          * 3. onLyricsUpdate: 当前歌词行 (currentLine)、当前行索引 (currentIndex)、完整歌词列表 (lines)
          * 4. onStateChange: 播放/暂停状态 (isPlaying)、音量大小 (volume)
          * 5. controls: 反向控制 play() / pause() / togglePlay() / next() / prev() / seek() / setVolume()
-         * 6. ui: 原生 UI 接管 setNativeUI() 与自定义设置按钮注册
+         * 6. ui: 原生 UI 接管 setNativeUI()
+         * 7. PlayerBar: 自定义播放栏基类 —— 继承并在 build() 中申报已实现的控件，
+         *               宿主为遗漏的必需控件显示兜底控制栏（见下方第 5 节）
          */
 
         const canvas = document.getElementById('canvas');
@@ -262,6 +284,8 @@
         const btnVolDown = document.getElementById('btn-vol-down');
         const btnVolUp = document.getElementById('btn-vol-up');
         const btnSettings = document.getElementById('btn-settings');
+        const seekBar = document.getElementById('seek-bar');
+        const seekFill = document.getElementById('seek-fill');
 
         const bBass = document.getElementById('b-bass');
         const bMid = document.getElementById('b-mid');
@@ -357,10 +381,10 @@
             // ==========================================
             // 3. 播放状态与音量变化 (onStateChange)
             // ==========================================
+            // 注意：播放/暂停图标的同步已交给下方 PlayerBar 的 onPlayStateChange 钩子，
+            // 这里只保留音量缓存，避免两处重复更新同一个 DOM。
             sdk.onStateChange((state) => {
                 currentVolume = state.volume;
-                btnToggle.textContent = state.isPlaying ? '⏸' : '▶';
-                coverImg.classList.toggle('playing', !!state.isPlaying);
             });
 
             // ==========================================
@@ -493,34 +517,78 @@
             });
 
             // ==========================================
-            // 5. 反向控制事件绑定 (sdk.controls)
+            // 5. 自定义播放栏：继承 PlayerBar 并申报控件
             // ==========================================
-            btnToggle.addEventListener('click', () => sdk.controls.togglePlay());
-            btnPrev.addEventListener('click', () => sdk.controls.prev());
-            btnNext.addEventListener('click', () => sdk.controls.next());
-            btnVolDown.addEventListener('click', () => sdk.controls.setVolume(Math.max(0, currentVolume - 0.1)));
-            btnVolUp.addEventListener('click', () => sdk.controls.setVolume(Math.min(1, currentVolume + 0.1)));
-            btnSettings.addEventListener('click', () => sdk.ui.openSettings());
+            // 【重要】SDK 在 iframe 加载完成后才注入，所以 `extends sdk.PlayerBar`
+            // 不能写在脚本顶层，必须像这样放在 initVisualizer() 内。
+            //
+            // build() 返回本预设已实现的控件登记表。宿主据此判断缺失项：
+            // 必需控件 playPause / prev / next / seek / settings 若有遗漏，
+            // 宿主会显示一条只包含缺失控件的兜底控制栏（无操作 4 秒后自动隐藏），
+            // 并弹出中文提示指明缺了哪个 —— 不会崩，但请补全。
+            class BoilerplateBar extends sdk.PlayerBar {
+                build() {
+                    // 绑定各控件的交互（基类提供 togglePlay/prev/next/seek 等便捷转发）
+                    btnToggle.addEventListener('click', () => this.togglePlay());
+                    btnPrev.addEventListener('click', () => this.prev());
+                    btnNext.addEventListener('click', () => this.next());
+                    btnSettings.addEventListener('click', () => this.openSettings());
+                    btnVolDown.addEventListener('click', () => this.setVolume(Math.max(0, currentVolume - 0.1)));
+                    btnVolUp.addEventListener('click', () => this.setVolume(Math.min(1, currentVolume + 0.1)));
+
+                    // 进度条：按点击位置比例跳转
+                    seekBar.addEventListener('click', (e) => {
+                        if (!this._duration) return;
+                        const rect = seekBar.getBoundingClientRect();
+                        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                        this.seek(ratio * this._duration);
+                    });
+
+                    return {
+                        playPause: btnToggle,
+                        prev: btnPrev,
+                        next: btnNext,
+                        seek: seekBar,
+                        settings: btnSettings,
+                        volume: btnVolUp   // 可选控件，不参与缺失判定
+                    };
+                }
+
+                // 基类已订阅 onStateChange / onFrame / onTrackChange，
+                // 子类只需重写钩子，无需自己接 SDK 事件。
+                onPlayStateChange(isPlaying) {
+                    btnToggle.textContent = isPlaying ? '⏸' : '▶';
+                    coverImg.classList.toggle('playing', isPlaying);
+                }
+
+                onProgress(currentTime, duration) {
+                    this._duration = duration > 0 ? duration : 0;
+                    const ratio = this._duration ? (currentTime / this._duration) * 100 : 0;
+                    seekFill.style.width = `${Math.max(0, Math.min(100, ratio))}%`;
+                }
+            }
+
+            const playerBar = new BoilerplateBar().mount();
 
             // 画布交互与快捷键支持
-            canvas.addEventListener('click', () => sdk.controls.togglePlay());
+            canvas.addEventListener('click', () => playerBar.togglePlay());
             window.addEventListener('keydown', (e) => {
                 if (e.code === 'Space') {
                     e.preventDefault();
-                    sdk.controls.togglePlay();
+                    playerBar.togglePlay();
                 }
             });
 
             // ==========================================
             // 6. 原生 UI 控制：本模板由自定义界面完全接管
             // ==========================================
-            // 自定义控制栏、设置按钮、歌词和封面已在本预设中实现，因此隐藏宿主原生组件。
+            // 自定义播放栏、进度条、设置按钮、歌词和封面均已在本预设中实现，
+            // 因此可以放心隐藏全部宿主原生组件（零缺失，不会触发兜底栏）。
             // 切换到其他预设或按 Esc 返回主页时，宿主会自动恢复这些组件。
-            sdk.ui.registerSettingsButton();
             sdk.ui.setNativeUI({
-                controls: false,    // 宿主底部控制栏
-                lyrics: false,      // 宿主右侧歌词面板
-                progressBar: false, // 宿主底部进度条
+                controls: false,    // 宿主播放控制栏
+                lyrics: false,      // 宿主歌词面板
+                progressBar: false, // 宿主进度条
                 coverArt: false     // 宿主悬浮专辑封面
             });
         }

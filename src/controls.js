@@ -245,20 +245,16 @@ export function init() {
     vizManager = new VisualizerManager({
         container: document.body,
         onNativeUIChange: (uiState) => {
-            if (els.controls) {
-                els.controls.style.display = uiState.controls ? '' : 'none';
-            }
+            applyFallbackControls(uiState);
             if (els.lyricsPanel) {
                 els.lyricsPanel.style.display = uiState.lyrics ? '' : 'none';
-            }
-            if (els.progressContainer) {
-                els.progressContainer.style.display = uiState.progressBar ? '' : 'none';
             }
             if (els.coverArt) {
                 els.coverArt.style.display = uiState.coverArt ? '' : 'none';
             }
         },
         onNativeUIError: (message) => showError(message),
+        onUserActivity: () => noteFallbackActivity(),
         onControlsAction: (method, args) => {
             if (method === 'play') handlePlay();
             else if (method === 'pause') handlePause();
@@ -279,6 +275,7 @@ export function init() {
     });
 
     els.fileInput.addEventListener('change', handleFileInput);
+    initFallbackActivityListeners();
     els.playBtn.addEventListener('click', handlePlayPause);
     els.miniPlayBtn?.addEventListener('click', handlePlayPause);
     els.miniPrevBtn?.addEventListener('click', handleMiniPrevious);
@@ -1843,12 +1840,115 @@ function handleOutsideClick(e) {
     }
 }
 
+/* ─── 兜底控制栏（预设漏实现控件时的降级显示） ─── */
+
+const FALLBACK_IDLE_MS = 4000;
+/** #controls 内按钮 → PlayerBar 控件键；未列出的按钮在兜底模式下一律隐藏 */
+const FALLBACK_BTN_KEYS = {
+    playBtn: 'playPause',
+    prevBtn: 'prev',
+    nextBtn: 'next',
+    settingsBtn: 'settings'
+};
+const FALLBACK_OPTIONAL_ELS = ['playlistBtn', 'shuffleBtn', 'loopBtn'];
+
+let fallbackActive = false;
+let fallbackIdleTimer = null;
+
+function applyFallbackControls(uiState) {
+    const missing = Array.isArray(uiState.missingControls) ? uiState.missingControls : [];
+    const takenOver = !uiState.controls;
+    fallbackActive = takenOver && missing.length > 0;
+
+    if (!els.controls) return;
+
+    if (!takenOver) {
+        // 原生栏全显：恢复所有控件
+        exitFallbackMode();
+        els.controls.style.display = '';
+        if (els.progressContainer) {
+            els.progressContainer.style.display = uiState.progressBar ? '' : 'none';
+        }
+        return;
+    }
+
+    if (!fallbackActive) {
+        // 预设完整接管，零缺失
+        exitFallbackMode();
+        els.controls.style.display = 'none';
+        if (els.progressContainer) {
+            els.progressContainer.style.display = uiState.progressBar ? '' : 'none';
+        }
+        return;
+    }
+
+    // 兜底模式：只显示缺失的控件，容器靠 flex 自动收缩
+    els.controls.style.display = '';
+    els.controls.classList.add('fallback-mode');
+    els.controls.classList.remove('idle');
+
+    for (const [elKey, ctrlKey] of Object.entries(FALLBACK_BTN_KEYS)) {
+        const el = els[elKey];
+        if (!el) continue;
+        el.style.display = missing.includes(ctrlKey) ? '' : 'none';
+    }
+    for (const elKey of FALLBACK_OPTIONAL_ELS) {
+        if (els[elKey]) els[elKey].style.display = 'none';
+    }
+
+    // 进度条是 .controls 之外的独立元素：预设声明显示、或缺失 seek 时才显示
+    if (els.progressContainer) {
+        const showProgress = uiState.progressBar || missing.includes('seek');
+        els.progressContainer.style.display = showProgress ? '' : 'none';
+    }
+
+    scheduleFallbackIdle();
+}
+
+function exitFallbackMode() {
+    fallbackActive = false;
+    clearTimeout(fallbackIdleTimer);
+    fallbackIdleTimer = null;
+    if (!els.controls) return;
+    els.controls.classList.remove('fallback-mode', 'idle');
+    // 清除兜底模式下逐项设置的 inline display
+    for (const elKey of [...Object.keys(FALLBACK_BTN_KEYS), ...FALLBACK_OPTIONAL_ELS]) {
+        if (els[elKey]) els[elKey].style.display = '';
+    }
+}
+
+function scheduleFallbackIdle() {
+    clearTimeout(fallbackIdleTimer);
+    if (!fallbackActive) return;
+    fallbackIdleTimer = setTimeout(() => {
+        if (!fallbackActive || !els.controls) return;
+        // 焦点在兜底栏内、或正在拖进度条时不隐藏
+        if (els.controls.matches(':focus-within')) return scheduleFallbackIdle();
+        if (state.isDraggingProgress) return scheduleFallbackIdle();
+        els.controls.classList.add('idle');
+    }, FALLBACK_IDLE_MS);
+}
+
+/** 由宿主文档事件与 iframe 内转发的活动共同调用 */
+function noteFallbackActivity() {
+    if (!fallbackActive || !els.controls) return;
+    els.controls.classList.remove('idle');
+    scheduleFallbackIdle();
+}
+
+export function initFallbackActivityListeners() {
+    for (const evt of ['pointermove', 'pointerdown', 'keydown', 'wheel']) {
+        window.addEventListener(evt, noteFallbackActivity, { capture: true, passive: true });
+    }
+}
+
 export async function showHomePage() {
     if (state.monitorMode) {
         exitMonitorMode();
         return;
     }
     state.onHomePage = true;
+    exitFallbackMode();
     vizManager?.resetNativeUI();
     els.homePage.classList.remove('hidden');
     els.controls.classList.remove('visible');

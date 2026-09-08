@@ -42,11 +42,12 @@ if (window.$musicDance) {
 
 | 属性名 | 类型 | 说明 |
 | :--- | :--- | :--- |
-| `version` | `string` | SDK 当前版本号（当前固定为 `"2.0.0"`） |
+| `version` | `string` | SDK 当前版本号（当前固定为 `"2.1.0"`） |
 | `apiVersion` | `number` | API 架构版本（当前为 `2`） |
 | `capabilities` | `Object` | 宿主支持的能力特性标识集合（只读冻结对象） |
 | `controls` | `Object` | 反向播放控制接口集合（见后文第 4 节） |
 | `ui` | `Object` | 宿主原生 UI 显示/接管控制（见后文第 5 节） |
+| `PlayerBar` | `class` | 自定义播放栏基类，继承它以申报已实现的控件（见后文第 6 节） |
 | `onFrame` | `Function` | 订阅音频帧数据事件 |
 | `onTrackChange` | `Function` | 订阅曲目切换及封面色彩事件 |
 | `onLyricsUpdate` | `Function` | 订阅实时歌词同步事件 |
@@ -63,6 +64,7 @@ if (window.$musicDance) {
     controls: true,      // 是否支持反向控制（播放/暂停/切歌/跳转/调音量）
     nativeUI: true,      // 是否支持接管隐藏原生 UI 组件
     settingsButton: true,// 是否支持注册自定义设置按钮
+    playerBar: true,     // 是否支持 PlayerBar 自定义播放栏基类与控件申报
     frameSchema: 1       // 音频帧 Schema 版本号
 }
 ```
@@ -249,38 +251,134 @@ MusicDance 允许预设按需隐藏宿主自带的 DOM 控件，以实现极致�
 ### `setNativeUI(config)`
 
 ```javascript
-// 只有已经提供自定义设置按钮时才能隐藏宿主播放栏
-window.$musicDance.ui.registerSettingsButton();
 window.$musicDance.ui.setNativeUI({
-    controls: false,     // 是否显示底部播放控制栏（默认 true，设为 false 隐藏）
+    controls: false,     // 是否显示播放控制栏（默认 true，设为 false 隐藏）
     lyrics: false,       // 是否显示右侧/浮动歌词面板（默认 true，设为 false 隐藏）
-    progressBar: false,  // 是否显示底部音频进度条（默认 true，设为 false 隐藏）
+    progressBar: false,  // 是否显示宿主音频进度条（默认 true，设为 false 隐藏）
     coverArt: false      // 是否显示悬浮专辑封面部件（默认 true，设为 false 隐藏）
 });
 ```
 
-### 自定义设置按钮（隐藏播放栏前置条件）
-
-当预设接管播放控制栏并将 `controls` 设为 `false` 时，必须先注册自定义设置按钮：
-
-```javascript
-window.$musicDance.ui.registerSettingsButton();
-mySettingsButton.addEventListener('click', () => {
-    window.$musicDance.ui.openSettings();
-});
-```
-
-未注册时隐藏播放栏的请求会被拒绝，宿主会继续显示原生播放栏并提示错误。该要求适用于 manifest 中的 `nativeUI.controls: false` 以及运行时调用。
-
 #### 规则与安全保障：
 1. **默认全显**：所有未显式传入 `false` 的项均默认为 `true`（保持可见）。
-2. **设置按钮要求**：隐藏播放栏前必须注册并实现自定义设置按钮（见上）。
+2. **接管播放栏需申报控件**：将 `controls` 设为 `false` 时，必须继承 `PlayerBar` 并申报已实现的必需控件（见第 6 节）。遗漏的控件会由宿主以兜底控制栏补上。
 3. **自动恢复**：当用户切换到其他预设、或按 `Esc` 返回播放器首页列表时，宿主会自动重置所有原生 UI 为全显状态。
 4. **Esc 保底返回**：即便预设隐藏了全部原生 UI，用户按下键盘 `Esc` 依然由宿主全局监听并返回主页，预设无需担心造成界面死锁。
 
+### `registerSettingsButton()` / `openSettings()`
+
+`openSettings()` 打开宿主设置面板，供预设的设置按钮调用。
+
+`registerSettingsButton()` 是 **v2.0 遗留兼容 API**，等效于申报了 `settings` 一个控件。新预设请改用 `PlayerBar`：在 `build()` 返回值里带上 `settings` 键即可，无需再单独调用它。
+
 ---
 
-## 6. 开发者与 AI 快速开发准则
+## 6. 自定义播放栏基类 (`window.$musicDance.PlayerBar`)
+
+当预设要用 `setNativeUI({ controls: false })` 接管播放栏时，通过继承 `PlayerBar` 向宿主**申报自己实现了哪些控件**。宿主据此计算缺失项，只把缺失的那几个控件显示为兜底控制栏。
+
+### 控件键名表
+
+| 键名 | 中文名 | 是否必需 |
+| :--- | :--- | :--- |
+| `playPause` | 播放/暂停 | ✅ 必需 |
+| `prev` | 上一曲 | ✅ 必需 |
+| `next` | 下一曲 | ✅ 必需 |
+| `seek` | 进度条 | ✅ 必需 |
+| `settings` | 设置 | ✅ 必需 |
+| `volume` | 音量 | 可选 |
+| `mode` | 播放模式 | 可选 |
+| `playlist` | 播放列表 | 可选 |
+
+只有 5 个**必需**控件参与缺失判定。可选控件申报与否都不会触发兜底栏。
+
+### ⚠️ 关键陷阱：不能在脚本顶层 `extends`
+
+SDK 在 iframe 加载完成**之后**才注入，晚于预设顶层脚本的执行。因此：
+
+```javascript
+// ❌ 错误：此时 window.$musicDance 还不存在，直接抛 TypeError
+class MyBar extends window.$musicDance.PlayerBar { /* ... */ }
+
+// ✅ 正确：放在 musicdance-ready 回调 / initVisualizer() 内
+function initVisualizer() {
+    const sdk = window.$musicDance;
+    class MyBar extends sdk.PlayerBar { /* ... */ }
+    new MyBar().mount();
+}
+```
+
+### 完整示例
+
+```javascript
+function initVisualizer() {
+    const sdk = window.$musicDance;
+
+    class MyBar extends sdk.PlayerBar {
+        // 【必须重写】返回已实现的控件登记表。
+        // 未实现的控件请省略该键（或置 null）——不要为了"凑数"填入空元素，
+        // 那只会让用户拿到一个点不动的按钮，而兜底栏本可以救回来。
+        build() {
+            btnPlay.addEventListener('click', () => this.togglePlay());
+            btnPrev.addEventListener('click', () => this.prev());
+            btnNext.addEventListener('click', () => this.next());
+            btnSettings.addEventListener('click', () => this.openSettings());
+            seekBar.addEventListener('click', (e) => {
+                const rect = seekBar.getBoundingClientRect();
+                this.seek((e.clientX - rect.left) / rect.width * this._duration);
+            });
+
+            return {
+                playPause: btnPlay,
+                prev: btnPrev,
+                next: btnNext,
+                seek: seekBar,
+                settings: btnSettings
+            };
+        }
+
+        // 基类已代为订阅事件，子类只重写需要的钩子即可
+        onPlayStateChange(isPlaying) { btnPlay.textContent = isPlaying ? '⏸' : '▶'; }
+        onProgress(currentTime, duration) {
+            this._duration = duration || 0;
+            seekFill.style.width = duration ? `${currentTime / duration * 100}%` : '0%';
+        }
+        onVolumeChange(volume) { /* 可选 */ }
+        onTrackChange(track) { /* 可选 */ }
+    }
+
+    new MyBar().mount();   // 申报控件并接管状态同步
+    sdk.ui.setNativeUI({ controls: false, lyrics: false, progressBar: false, coverArt: false });
+}
+```
+
+### 方法与钩子
+
+| 成员 | 说明 |
+| :--- | :--- |
+| `build()` | **必须重写**。返回控件登记表（见上表）。在 `mount()` 内被调用一次，适合在此绑定各控件的事件监听。 |
+| `mount()` | 调用 `build()`、向宿主申报控件、并自动订阅 `onStateChange`/`onFrame`/`onTrackChange` 驱动下方钩子。返回实例本身，可链式使用。 |
+| `destroy()` | 取消基类建立的全部订阅。一般无需调用（切换预设时 iframe 会被整体卸载）。 |
+| `play()` `pause()` `togglePlay()` `next()` `prev()` `seek(t)` `setVolume(v)` `openSettings()` | 便捷转发，等价于 `sdk.controls.*` / `sdk.ui.openSettings()`，子类可直接调用。 |
+| `onPlayStateChange(isPlaying)` | 可选钩子。播放态变化时调用，用于同步播放按钮图标。 |
+| `onProgress(currentTime, duration)` | 可选钩子。每帧调用，用于更新进度条。注意保持轻量。 |
+| `onVolumeChange(volume)` | 可选钩子。音量变化时调用（`0.0 ~ 1.0`）。 |
+| `onTrackChange(track)` | 可选钩子。切歌时调用，参数同 `onTrackChange` 事件。 |
+
+### 兜底控制栏行为
+
+若必需控件有遗漏，宿主会：
+
+1. 弹出中文提示，**指名道姓**列出缺哪几个，例如：
+   `自定义播放栏缺少控件：上一曲、进度条；已启用兜底控制栏`
+2. 显示一条**只包含缺失控件**的兜底控制栏，容器宽度/高度随控件数量自动收缩，不会压上一整条原生播放栏。
+3. 兜底栏在**无操作 4 秒后自动淡出**；鼠标移动、按键（含预设 iframe 内的操作）会重新唤出。焦点位于兜底栏内或正在拖动进度条时不会隐藏。
+
+预设漏控件**不会导致崩溃或界面死锁**，但兜底栏是明确的信号：请把缺失的控件补全。
+
+---
+
+## 7. 开发者与 AI 快速开发准则
 
 1. **防抖与空值保护**：
    - 音乐未播放时，`frequencyData` 可能全为 0 或为空。
@@ -290,3 +388,5 @@ mySettingsButton.addEventListener('click', () => {
    - 避免在 `onFrame` 内创建高频临时大对象（如每帧 new 复杂对象、大数组），以确保稳定 60+ FPS。
 3. **响应式自适应**：
    - 监听 `window.addEventListener('resize', ...)` 并结合 `frame.dimensions` 更新画布分辨率及投影矩阵。
+4. **接管播放栏必须申报控件**：
+   - 用 `setNativeUI({ controls: false })` 前，先继承 `PlayerBar` 并在 `build()` 里申报 5 个必需控件（见第 6 节），否则宿主会显示兜底控制栏。
