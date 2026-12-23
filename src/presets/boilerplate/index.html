@@ -519,8 +519,7 @@
             // ==========================================
             // 5. 自定义播放栏：继承 PlayerBar 并申报控件
             // ==========================================
-            // 【重要】SDK 在 iframe 加载完成后才注入，所以 `extends sdk.PlayerBar`
-            // 不能写在脚本顶层，必须像这样放在 initVisualizer() 内。
+            // 在 initVisualizer() 内继承 PlayerBar，可兼容较晚注入 SDK 的旧版宿主。
             //
             // build() 返回本预设已实现的控件登记表。宿主据此判断缺失项：
             // 必需控件 playPause / prev / next / seek / settings 若有遗漏，

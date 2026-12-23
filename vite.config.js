@@ -9,7 +9,8 @@ export default defineConfig({
     base: './',
     server: {
         port: 5173,
-        strictPort: true
+        strictPort: true,
+        watch: { ignored: ['**/src-tauri/**'] }
     },
     resolve: {
         alias: {

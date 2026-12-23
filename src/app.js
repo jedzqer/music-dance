@@ -2,6 +2,8 @@ import { init, getState, getEls, updateProgressBar, showHomePage, vizManager } f
 import { draw as drawRadial } from './renderer.js';
 import { initGlowLayer, resizeGlowLayer } from './glowlayer.js';
 import { detectBeat, getBassPulse, getBeatEnergy, getLastBeatTime } from './beatdetector.js';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { desktop } from './desktop.js';
 
 let W, H, cx, cy;
 let normalizedFrequencyData = null;
@@ -122,23 +124,36 @@ function loop(ts) {
 init();
 initGlowLayer();
 
-if (window.electronAPI) {
-    document.getElementById('win-minimize')?.addEventListener('click', () => window.electronAPI.windowMinimize());
-    document.getElementById('win-maximize')?.addEventListener('click', () => window.electronAPI.windowMaximize());
-    document.getElementById('win-close')?.addEventListener('click', () => window.electronAPI.windowClose());
+if (desktop) {
+    const appWindow = getCurrentWindow();
+    const logWindowError = (err) => console.error('窗口操作失败:', err);
+    document.getElementById('win-minimize')?.addEventListener('click', () => appWindow.minimize().catch(logWindowError));
+    document.getElementById('win-maximize')?.addEventListener('click', () => appWindow.toggleMaximize().catch(logWindowError));
+    document.getElementById('win-close')?.addEventListener('click', () => appWindow.close().catch(logWindowError));
 
-    window.addEventListener('keydown', (e) => {
-        if (e.key === 'F11') {
-            e.preventDefault();
-            window.electronAPI.windowToggleFullscreen();
+    const syncFullscreen = async () => {
+        document.body.classList.toggle('fullscreen', await appWindow.isFullscreen());
+    };
+    appWindow.onResized(() => syncFullscreen().catch(logWindowError)).catch(logWindowError);
+    syncFullscreen().catch(logWindowError);
+    window.addEventListener('keydown', async (e) => {
+        if (e.key !== 'F11') return;
+        e.preventDefault();
+        if (e.repeat) return;
+        try {
+            await appWindow.setFullscreen(!await appWindow.isFullscreen());
+            await syncFullscreen();
+        } catch (err) {
+            logWindowError(err);
         }
     });
 
-    if (window.electronAPI.onFullscreenChange) {
-        window.electronAPI.onFullscreenChange((isFullscreen) => {
-            document.body.classList.toggle('fullscreen', isFullscreen);
-        });
-    }
+    document.addEventListener('click', (event) => {
+        const link = event.target.closest('a[target="_blank"]');
+        if (!link) return;
+        event.preventDefault();
+        desktop.openExternal(link.href).catch((err) => console.error('打开网页失败:', err));
+    });
 } else {
     document.getElementById('title-bar')?.remove();
 }

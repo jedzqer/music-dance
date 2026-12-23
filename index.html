@@ -4,11 +4,13 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>音乐可视化</title>
+    <link rel="icon" type="image/png" href="/icon.png">
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png">
     <link rel="stylesheet" href="styles/main.css">
 </head>
 <body class="layout-two">
-    <div class="title-bar" id="title-bar">
-        <span class="title-bar-text">音乐可视化</span>
+    <div class="title-bar" id="title-bar" data-tauri-drag-region>
+        <span class="title-bar-text" data-tauri-drag-region>音乐可视化</span>
         <div class="title-bar-controls">
             <button id="win-minimize" title="最小化">
                 <svg viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="5.5" width="8" height="1"/></svg>

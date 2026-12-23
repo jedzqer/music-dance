@@ -7,6 +7,15 @@ export function pictureToImageUrl(picture) {
     return URL.createObjectURL(new Blob([bytes], { type: picture.format }));
 }
 
+export function pictureToDataUrl(picture) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(new Blob([new Uint8Array(picture.data)], { type: picture.format }));
+    });
+}
+
 export async function readEmbeddedPicture(file) {
     let picture = await readPictureFromTags(file);
     if (!picture) picture = await extractFlacPicture(file);

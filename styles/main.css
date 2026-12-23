@@ -5,7 +5,7 @@
         .title-bar {
             position: fixed; top: 0; left: 0; right: 0; height: 32px; z-index: 100;
             display: flex; align-items: center; justify-content: space-between;
-            -webkit-app-region: drag; user-select: none;
+            user-select: none;
             background: transparent; padding: 0 8px;
         }
         .title-bar-text {
@@ -14,7 +14,7 @@
             padding-left: 6px;
         }
         .title-bar-controls {
-            display: flex; gap: 0; -webkit-app-region: no-drag;
+            display: flex; gap: 0;
         }
         .title-bar-controls button {
             width: 36px; height: 32px; border: none; background: transparent;

@@ -75,11 +75,11 @@ my-visualizer/
 
 ## 运行环境与安全约束
 
-预设运行在 `<iframe sandbox="allow-scripts allow-same-origin">` 安全沙箱中：
+预设运行在 `<iframe sandbox="allow-scripts">` 沙箱中：
 
 - ✅ **支持任意现代 Web 前端技术**：Canvas 2D、WebGL、Three.js、PixiJS、SVG、CSS3 3D、Web Audio API 等。
 - ✅ **支持相对路径资源加载**：可引用同目录下的图片、3D 模型、音频或着色器文件。
-- ❌ **隔离约束**：预设无法直接访问父页面 DOM、`electronAPI` 或宿主内部私有模块，只能通过 `window.$musicDance` 与宿主进行安全的单向/双向交互。
+- ❌ **隔离约束**：预设无法直接访问父页面 DOM、桌面 API 或宿主内部私有模块，只能通过 `window.$musicDance` 与宿主交互。
 - ⚠️ **初始化标准写法**：
 
 ```javascript
@@ -167,7 +167,7 @@ window.$musicDance.ui.setNativeUI({
 
 必需控件共 5 项：`playPause`、`prev`、`next`、`seek`、`settings`。可选控件：`volume`、`mode`、`playlist`。
 
-> ⚠️ SDK 在 iframe 加载完成**之后**才注入，所以 `extends sdk.PlayerBar` **不能写在脚本顶层**，必须放在 `musicdance-ready` 回调 / `initVisualizer()` 内。
+> 为兼容加载完成后才注入 SDK 的旧版宿主，请在 `musicdance-ready` 回调或 `initVisualizer()` 内定义继承 `sdk.PlayerBar` 的类。
 
 ```javascript
 function initVisualizer() {
@@ -221,7 +221,7 @@ function initVisualizer() {
 
 1. **开发中调试**：直接编辑 `src/presets/<name>/index.html`，在播放器右上角点击“可视化”并在管理面板点击“刷新”即可热重载。按 `F12` 打开 DevTools 可定位 iframe 控制台日志。
 2. **桌面端安装到用户目录**：
-   - 安装版和免安装版首次启动会自动将本指南、`API.md`、`AGENTS.md` 及示例模板释放到用户数据目录（Windows: `%APPDATA%\MusicDance\visualizers\`）。已有同名文件不会被覆盖；或
+   - 安装版和免安装版首次启动会自动将本指南、`API.md`、`AGENTS.md` 及示例模板释放到用户数据目录（Windows: `%APPDATA%\music-dance\visualizers\`）。已有同名文件不会被覆盖；或
    - 将预设文件夹复制到该 `visualizers/` 目录；或
    - 在播放器管理面板点击“导入”选择 `.zip` 或 `.html` 文件。
 3. **构建验证**：运行 `npm run build` 确保宿主构建正常。

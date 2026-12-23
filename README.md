@@ -1,6 +1,6 @@
 # MusicDance
 
-一款带有实时音频可视化的桌面音乐播放器。支持 Electron 桌面应用和浏览器两种运行模式。
+一款带有实时音频可视化的桌面音乐播放器。支持 Tauri 2 桌面应用和浏览器两种运行模式。
 
 > 💡 **高度可定制的可视化效果**：MusicDance 提供了开放的自定义可视化插件系统！你可以随时让 **AI AGENT** 进入 `.\src\presets` 目录，阅读开发指南与接口文档，为你量身定制独属于自己的音频可视化效果与全屏沉浸动效。
 
@@ -8,8 +8,9 @@
 
 ### 音频播放
 
-- 支持 MP3、WAV、OGG、FLAC、AAC、M4A、WMA、WebM、Opus 等主流音频格式
+- 识别 MP3、WAV、OGG、FLAC、AAC、M4A、WMA、WebM、Opus，能否解码取决于当前系统 WebView 或浏览器
 - 单文件选择、文件夹批量导入、拖放导入三种加载方式
+- Windows 桌面版可直接监听系统默认输出设备的音频；浏览器通过支持音频的屏幕或标签页共享进行监听
 - 上一首 / 下一首 / 播放 / 暂停
 - 音量调节（跨会话记忆）
 - 播放速度调节：0.5x / 0.75x / 1x / 1.25x / 1.5x / 2x
@@ -66,7 +67,7 @@
 ### 封面与色彩
 
 - 自动提取专辑封面（ID3 APIC / FLAC Picture / WAV ID3）
-- 仅读取文件前 2MB，性能友好
+- 列表缩略图仅读取文件前 2 MB；播放时从曲目中提取完整元数据
 - 从封面提取主色调，自动应用于可视化配色
 
 ### 设置面板
@@ -87,7 +88,7 @@
 
 播放器支持在沙箱 iframe 中运行自定义 HTML 预设。播放界面右上角的可视化按钮可切换内置效果、导入的单 HTML 文件或 ZIP 扩展包。桌面版会把默认模板释放到用户数据目录的 `visualizers/` 文件夹；预设资源使用相对路径即可随包分发。
 
-源码开发时，预设开发文档与模板位于 [`src/presets/README.md`](src/presets/README.md)、[`src/presets/boilerplate/`](src/presets/boilerplate/) 和 [`src/presets/wave/`](src/presets/wave/)。安装版和免安装版会在首次打开时，将同一套文档与模板释放到 `%APPDATA%\MusicDance\visualizers\`；已有同名文件不会被覆盖。预设不应访问宿主 DOM、Electron API 或宿主源码，只通过 `window.$musicDance` SDK 通信。
+源码开发时，预设开发文档与模板位于 [`src/presets/README.md`](src/presets/README.md)、[`src/presets/boilerplate/`](src/presets/boilerplate/) 和 [`src/presets/wave/`](src/presets/wave/)。桌面版继续使用旧版的配置目录（Windows 为 `%APPDATA%\music-dance\`），可直接读取已有的设置和自定义预设。首次启动时会在 `visualizers/` 中补齐内置文档和模板，已有同名文件不会被覆盖。预设只通过 `window.$musicDance` SDK 与宿主通信。
 
 事件订阅函数返回取消订阅函数，SDK 提供 `version`、`apiVersion` 和 `capabilities`，帧数据除保留 `frequencyData`/`timeDomainData` 外，还提供归一化频谱、采样率与 bin 频率、RMS/峰值、五段频带能量和节拍信息。字段采用只增不改策略；破坏性协议变更会提升主版本并同步更新模板与文档。
 
@@ -97,7 +98,7 @@
 |------|------|
 | `Space` | 播放 / 暂停 |
 | `Escape` | 返回首页 |
-| `F11` | 全屏切换（Electron） |
+| `F11` | 全屏切换（桌面版） |
 
 ## 交流QQ群:1121254277
 
@@ -106,6 +107,7 @@
 ### 环境要求
 
 - Node.js >= 18
+- 桌面构建：Rust >= 1.94，以及 [Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)（Windows 需要 MSVC C++ Build Tools 和 WebView2）
 
 ### 浏览器模式（开发）
 
@@ -116,23 +118,23 @@ npm run dev
 
 浏览器打开 `http://localhost:5173`
 
-### Electron 桌面模式（开发）
+### Tauri 桌面模式（开发）
 
 ```bash
 npm install
-npm run electron:dev
+npm run tauri:dev
 ```
 
 ### 生产构建
 
 ```bash
-npm run build          # 仅 Vite 构建
-npm run electron:build # 构建 Electron 安装包
+npm run build       # 仅 Vite 构建
+npm run tauri:build # 构建当前平台的桌面应用和安装包
 ```
 
-构建产物：
+构建产物位于 `src-tauri/target/release/bundle/`，具体格式随平台而定：
 
-- Windows：NSIS 安装包
+- Windows：NSIS 安装包、MSI
 - macOS：DMG
 - Linux：AppImage
 
@@ -141,13 +143,13 @@ npm run electron:build # 构建 Electron 安装包
 ```
 MusicDance/
 ├── index.html              # 页面结构
-├── main.cjs                # Electron 主进程
-├── preload.cjs             # Electron 预加载（IPC 桥接）
+├── src-tauri/              # Rust 桌面后端、权限与打包配置
 ├── styles/
 │   └── main.css            # 全局样式
 ├── src/
 │   ├── app.js              # 入口，动画循环，窗口控制
 │   ├── controls.js         # UI 逻辑、音频加载、播放控制
+│   ├── desktop.js          # 桌面命令及原生文件对话框
 │   ├── renderer.js         # Canvas 2D 可视化渲染
 │   ├── glowlayer.js        # WebGL 辉光层
 │   ├── beatdetector.js     # 节拍检测算法
@@ -155,6 +157,8 @@ MusicDance/
 │   ├── lyrics.js           # 歌词提取与解析
 │   ├── media.js            # 封面提取与色彩分析
 │   ├── playlist.js         # 播放列表数据模型
+│   ├── visualizerManager.js # 预设加载与宿主消息桥接
+│   ├── visualizerSdk.js    # 注入预设的 $musicDance SDK
 │   ├── binary-utils.js     # 二进制解析工具（ID3 / FLAC / WAV）
 │   └── shims/
 │       └── empty.js        # Node.js 模块浏览器端存根
@@ -164,9 +168,9 @@ MusicDance/
 ## 技术栈
 
 - **前端**：原生 JavaScript + Canvas 2D + WebGL（GLSL）
-- **桌面**：Electron 28
+- **桌面**：Tauri 2 + Rust
 - **构建**：Vite 6
-- **打包**：electron-builder
+- **打包**：Tauri CLI
 - **标签解析**：jsmediatags
 
 ## 设计风格

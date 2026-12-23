@@ -4,59 +4,22 @@
   "description": "音乐可视化播放器",
   "author": "jed",
   "type": "module",
-  "main": "main.cjs",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
     "start": "vite",
-    "electron:dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && set NODE_ENV=development && electron .\"",
-    "electron:build": "vite build && electron-builder"
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
   },
   "devDependencies": {
-    "concurrently": "^8.2.2",
-    "electron": "^28.1.0",
-    "electron-builder": "^24.9.1",
-    "http-server": "latest",
+    "@tauri-apps/cli": "^2.13.1",
     "jsmediatags": "^3.9.7",
-    "vite": "^6.4.1",
-    "wait-on": "^7.2.0"
-  },
-  "build": {
-    "appId": "com.musicdance.app",
-    "productName": "MusicDance",
-    "directories": {
-      "output": "release"
-    },
-    "files": [
-      "dist/**/*",
-      "main.cjs",
-      "preload.cjs",
-      "package.json"
-    ],
-    "extraResources": [
-      {
-        "from": "src/presets",
-        "to": "presets",
-        "filter": [
-          "**/*"
-        ]
-      }
-    ],
-    "win": {
-      "target": "nsis",
-      "icon": "icon.ico"
-    },
-    "mac": {
-      "target": "dmg",
-      "icon": "icon.png"
-    },
-    "linux": {
-      "target": "AppImage",
-      "icon": "icon.png"
-    }
+    "vite": "^6.4.1"
   },
   "dependencies": {
-    "extract-zip": "^2.0.1"
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0"
   }
 }

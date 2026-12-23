@@ -1,3 +1,5 @@
+import { desktop } from './desktop.js';
+
 export class Playlist {
   constructor() {
     this.items = [];
@@ -6,12 +8,12 @@ export class Playlist {
   }
 
   async loadFromFolder(folderPath) {
-    if (!window.electronAPI) {
-      throw new Error('需要在Electron环境中运行');
+    if (!desktop) {
+      throw new Error('请在桌面应用中使用此功能');
     }
 
     try {
-      this.items = await window.electronAPI.scanFolder(folderPath);
+      this.items = await desktop.scanFolder(folderPath);
       this.folderPath = folderPath;
       this.currentIndex = -1;
       return this.items;

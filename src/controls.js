@@ -1,5 +1,5 @@
 import { formatTime } from './utils.js';
-import { loadCoverPalette, pictureToImageUrl, readEmbeddedPicture } from './media.js';
+import { loadCoverPalette, pictureToDataUrl, pictureToImageUrl, readEmbeddedPicture } from './media.js';
 import { parseLyrics, readEmbeddedLyrics } from './lyrics.js';
 import { resetParticles } from './particles.js';
 import { resetBeatDetector } from './beatdetector.js';
@@ -7,6 +7,7 @@ import { resetRenderer } from './renderer.js';
 import { Playlist } from './playlist.js';
 import { VisualizerManager } from './visualizerManager.js';
 import { readJsmediatags } from './binary-utils.js';
+import { desktop } from './desktop.js';
 import wavePresetHtml from './presets/wave/index.html?raw';
 import boilerplatePresetHtml from './presets/boilerplate/index.html?raw';
 import pkg from '../package.json';
@@ -70,8 +71,9 @@ const state = {
     autoPauseDuration: 0,       // 0=关闭, 3/5/10 秒
     vizStyle: 'radial',         // 'radial' | 'wave' | custom id
     visualizersList: [],
-    _crossfadeActive: false,
+    _crossfadeToken: null,
     _secondaryElement: null,
+    _secondaryBlobUrl: null,
     _secondarySource: null,
     _gainPrimary: null,
     _gainSecondary: null,
@@ -83,6 +85,7 @@ const state = {
     monitorMode: false,
     _monitorStream: null,
     _monitorSource: null,
+    _stopNativeMonitor: null,
     _trackToken: 0
 };
 
@@ -102,11 +105,10 @@ const MIME_TYPES = {
     wma: 'audio/x-ms-wma', webm: 'audio/webm', opus: 'audio/opus'
 };
 
-async function readFileAsAudioFile(path, name) {
-    const buffer = await window.electronAPI.readFile(path);
+async function readFileAsAudioFile(path, name, headerOnly = false) {
+    const buffer = await desktop.readAudio(path, headerOnly);
     const ext = name.split('.').pop().toLowerCase();
-    const blob = new Blob([buffer], { type: MIME_TYPES[ext] || 'audio/mpeg' });
-    return new File([blob], name, { type: blob.type });
+    return new File([buffer], name, { type: MIME_TYPES[ext] || 'audio/mpeg' });
 }
 
 async function getItemCoverUrl(item) {
@@ -114,14 +116,7 @@ async function getItemCoverUrl(item) {
     const cached = coverCache.get(item.path);
     if (cached !== undefined) return cached;
     try {
-        // Use main process to extract cover (reads only file headers, not entire file)
-        if (window.electronAPI?.extractCover) {
-            const dataUrl = await window.electronAPI.extractCover(item.path);
-            coverCache.set(item.path, dataUrl || null);
-            return dataUrl || null;
-        }
-        // Fallback for browser mode
-        const file = await readFileAsAudioFile(item.path, item.name);
+        const file = await readFileAsAudioFile(item.path, item.name, true);
         const picture = await readEmbeddedPicture(file);
         const url = pictureToImageUrl(picture);
         coverCache.set(item.path, url || null);
@@ -254,6 +249,7 @@ export function init() {
             }
         },
         onNativeUIError: (message) => showError(message),
+        onLoadError: (message) => showError(message),
         onUserActivity: () => noteFallbackActivity(),
         onControlsAction: (method, args) => {
             if (method === 'play') handlePlay();
@@ -261,12 +257,12 @@ export function init() {
             else if (method === 'togglePlay') handlePlayPause();
             else if (method === 'next') handleNext();
             else if (method === 'prev') handlePrevious();
-            else if (method === 'seek' && args[0] !== undefined) {
+            else if (method === 'seek' && Number.isFinite(args[0])) {
                 if (state.audioElement) {
                     state.audioElement.currentTime = args[0];
                     updateProgressBar();
                 }
-            } else if (method === 'setVolume' && args[0] !== undefined) {
+            } else if (method === 'setVolume' && Number.isFinite(args[0])) {
                 const vol = Math.max(0, Math.min(100, args[0] * 100));
                 els.volumeSlider.value = vol;
                 handleVolume();
@@ -315,9 +311,9 @@ export function init() {
     els.monitorBtn?.addEventListener('click', handleMonitorMode);
     document.addEventListener('click', handleOutsideClick);
 
-    restoreVolume();
-    restoreLastFolder();
-    restoreSettings().finally(() => loadVisualizersList());
+    const settings = restoreSettings();
+    settings.then(restoreLastFolder);
+    settings.then(loadVisualizersList);
 }
 
 function setPlayIcon(playing) {
@@ -431,33 +427,35 @@ function handleProgressMouseLeave() {
     els.progressTimeTip.textContent = '';
 }
 
-async function loadCoverArt(file, filePath) {
-    if (state.coverUrl) URL.revokeObjectURL(state.coverUrl);
-    state.coverUrl = null;
-    els.coverImg.removeAttribute('src');
-    els.coverArt.classList.remove('has-cover');
-
-    if (filePath) {
-        const cached = coverCache.get(filePath);
-        if (cached !== undefined) {
-            if (cached) {
-                state.coverUrl = cached;
-                els.coverImg.src = state.coverUrl;
-                els.coverArt.classList.add('has-cover');
-                updateMiniPlayer();
-            }
-            return null;
-        }
-    }
-
+async function loadCoverArt(file, trackToken) {
     const picture = await readEmbeddedPicture(file);
+    if (trackToken !== state._trackToken) return null;
+    if (state.coverUrl) URL.revokeObjectURL(state.coverUrl);
     state.coverUrl = pictureToImageUrl(picture);
-    if (filePath) coverCache.set(filePath, state.coverUrl || null);
-    if (!state.coverUrl) return picture;
-    els.coverImg.src = state.coverUrl;
-    els.coverArt.classList.add('has-cover');
+    if (state.coverUrl) els.coverImg.src = state.coverUrl;
+    else els.coverImg.removeAttribute('src');
+    els.coverArt.classList.toggle('has-cover', !!state.coverUrl);
     updateMiniPlayer();
     return picture;
+}
+
+async function updateTrackCover(file, trackToken, trackMeta, notifyTrack) {
+    try {
+        const picture = await loadCoverArt(file, trackToken);
+        if (!picture || trackToken !== state._trackToken) return;
+        // Opaque-origin preset frames cannot load a blob URL from the host.
+        const [coverUrl, palette] = await Promise.all([
+            pictureToDataUrl(picture),
+            loadCoverPalette(file, picture)
+        ]);
+        if (trackToken !== state._trackToken) return;
+        state.coverPalette = palette;
+        trackMeta.coverUrl = coverUrl;
+        trackMeta.coverPalette = palette;
+        notifyTrack();
+    } catch (err) {
+        console.warn('读取封面失败:', err);
+    }
 }
 
 function renderLyrics() {
@@ -537,9 +535,22 @@ function applyLyrics(raw) {
     return true;
 }
 
-async function loadEmbeddedLyrics(file) {
+async function loadEmbeddedLyrics(file, trackToken) {
     const rawLyrics = await readEmbeddedLyrics(file);
-    return applyLyrics(rawLyrics);
+    return trackToken === state._trackToken && applyLyrics(rawLyrics);
+}
+
+async function updateTrackLyrics(file, filePath, trackToken) {
+    let loaded = false;
+    try {
+        loaded = await loadEmbeddedLyrics(file, trackToken);
+        if (!loaded && state.autoLoadLrc && trackToken === state._trackToken) {
+            loaded = await tryLoadExternalLrc(filePath, trackToken);
+        }
+    } catch (err) {
+        console.warn('读取歌词失败:', err);
+    }
+    if (!loaded && trackToken === state._trackToken) renderLyrics();
 }
 
 export async function cleanupAudio() {
@@ -687,27 +698,8 @@ async function loadFile(file, filePath) {
             }
         });
 
-        loadEmbeddedLyrics(file).then(embeddedLoaded => {
-            if (!embeddedLoaded && state.autoLoadLrc && filePath) {
-                return tryLoadExternalLrc(filePath);
-            }
-            return embeddedLoaded;
-        }).then(anyLoaded => {
-            if (!anyLoaded) renderLyrics();
-        }).catch(() => renderLyrics());
-
-        loadCoverArt(file, filePath).then((picture) => {
-            trackMeta.coverUrl = state.coverUrl;
-            return loadCoverPalette(file, picture);
-        }).then((palette) => {
-            if (palette) {
-                state.coverPalette = palette;
-                trackMeta.coverPalette = palette;
-            }
-            notifyTrack();
-        }).catch(() => {
-            notifyTrack();
-        });
+        updateTrackLyrics(file, filePath, trackToken);
+        updateTrackCover(file, trackToken, trackMeta, notifyTrack);
 
         if (state.audioContext.state === 'suspended') await state.audioContext.resume();
         await state.audioElement.play();
@@ -795,9 +787,7 @@ function handleVolume() {
         state._gainPrimary.gain.setValueAtTime(state._gainPrimary.gain.value, now);
         state._gainPrimary.gain.exponentialRampToValueAtTime(vol > 0 ? vol : 0.001, now + 0.02);
     }
-    if (window.electronAPI) {
-        window.electronAPI.saveVolume(parseInt(els.volumeSlider.value)).catch(() => {});
-    }
+    desktop?.saveSettings({ volume: Number(els.volumeSlider.value) }).catch(() => {});
     notifyPlaybackState();
 }
 
@@ -821,13 +811,13 @@ function handleDrop(e) {
 }
 
 async function handleFolderSelect() {
-    if (!window.electronAPI) {
-      showError('请在Electron应用中使用此功能');
+    if (!desktop) {
+      showError('请在桌面应用中使用此功能');
       return;
     }
 
     try {
-      const folderPath = await window.electronAPI.selectFolder();
+      const folderPath = await desktop.selectFolder();
       if (!folderPath) return;
 
       await loadFolder(folderPath);
@@ -851,33 +841,17 @@ async function handleFolderSelect() {
       renderHomeList();
       showError(`已加载 ${files.length} 首歌曲`);
 
-      if (window.electronAPI) {
-        window.electronAPI.saveLastFolder(folderPath).catch(() => {});
-      }
+      desktop.saveSettings({ lastFolder: folderPath }).catch(() => {});
     } catch (error) {
       console.error('加载文件夹失败:', error);
       showError('无法加载文件夹，请检查权限');
     }
   }
 
-  async function restoreVolume() {
-    if (!window.electronAPI) return;
+  async function restoreLastFolder(settings) {
+    const folderPath = settings?.lastFolder;
+    if (typeof folderPath !== 'string' || !folderPath) return;
     try {
-      const volume = await window.electronAPI.getVolume();
-      if (typeof volume === 'number') {
-        els.volumeSlider.value = volume;
-      }
-    } catch (error) {
-      console.error('恢复音量失败:', error);
-    }
-  }
-
-  async function restoreLastFolder() {
-    if (!window.electronAPI) return;
-    try {
-      const folderPath = await window.electronAPI.getLastFolder();
-      if (!folderPath) return;
-
       const files = await state.playlist.loadFromFolder(folderPath);
       if (files.length > 0) {
         renderPlaylist();
@@ -1129,7 +1103,7 @@ function getPrevTrackIndex() {
 
 function handleTrackEnded() {
     // crossfade 进行中时忽略 ended 事件（旧 primary 被提前暂停时可能意外触发）
-    if (state._crossfadeActive || state._secondaryElement) return;
+    if (state._crossfadeToken || state._secondaryElement) return;
 
     const idx = getNextTrackIndex();
     if (idx < 0) {
@@ -1165,7 +1139,7 @@ function cancelAutoPause() {
 // ─── Crossfade ───
 
 function handleTimeUpdate() {
-    if (state._crossfadeActive || state.crossfadeDuration <= 0) return;
+    if (state._crossfadeToken || state.crossfadeDuration <= 0) return;
     if (state.loopMode === 'one') return;
     const el = state.audioElement;
     if (!el || !el.duration || isNaN(el.duration)) return;
@@ -1176,14 +1150,14 @@ function handleTimeUpdate() {
 }
 
 async function startCrossfade() {
-    if (state._crossfadeActive) return;
+    if (state._crossfadeToken) return;
     const nextIdx = getNextTrackIndex();
     if (nextIdx < 0) return;
     const nextItem = state.playlist.items[nextIdx];
     if (!nextItem) return;
 
-    state._crossfadeActive = true;
-    // 清理旧的 secondary 资源（不重置 _crossfadeActive）
+    const token = Symbol('crossfade');
+    state._crossfadeToken = token;
     if (state._crossfadeTimeout) {
         clearTimeout(state._crossfadeTimeout);
         state._crossfadeTimeout = null;
@@ -1195,8 +1169,10 @@ async function startCrossfade() {
 
     try {
         const file = await readFileAsAudioFile(nextItem.path, nextItem.name);
+        if (state._crossfadeToken !== token) return;
         const url = URL.createObjectURL(file);
 
+        state._secondaryBlobUrl = url;
         state._secondaryElement = new Audio(url);
         state._secondaryElement.volume = 1; // 音量由 GainNode 控制
         state._secondaryElement.playbackRate = state.playbackRate;
@@ -1208,10 +1184,11 @@ async function startCrossfade() {
         state._gainSecondary.connect(state._compressor);
 
         await state._secondaryElement.play();
+        if (state._crossfadeToken !== token) return;
 
         const duration = state.crossfadeDuration;
-        const fadeEndTime = intendedStartTime + duration;
         const now = state.audioContext.currentTime;
+        const fadeEndTime = Math.max(now, intendedStartTime + duration);
 
         // 用 Web Audio API 做采样精确的增益渐变
         if (state._gainPrimary) {
@@ -1234,6 +1211,7 @@ async function startCrossfade() {
             completeCrossfade(nextIdx, file, nextItem);
         }, delayMs);
     } catch (err) {
+        if (state._crossfadeToken !== token) return;
         console.error('Crossfade 失败:', err);
         cancelCrossfade();
         // 文件读取失败且旧 primary 已结束时，手动推进到下一曲
@@ -1248,7 +1226,7 @@ async function startCrossfade() {
 }
 
 function completeCrossfade(nextIdx, file, item) {
-    state._crossfadeActive = false;
+    state._crossfadeToken = null;
     state._trackToken++;
     if (state._crossfadeTimeout) {
         clearTimeout(state._crossfadeTimeout);
@@ -1267,9 +1245,10 @@ function completeCrossfade(nextIdx, file, item) {
 
     // secondary 升级为 primary，确保增益到正确音量
     state.audioElement = state._secondaryElement;
-    state.audioBlobUrl = URL.createObjectURL(file);
+    state.audioBlobUrl = state._secondaryBlobUrl;
     state._gainPrimary = state._gainSecondary;
     state._secondaryElement = null;
+    state._secondaryBlobUrl = null;
     state._secondarySource = null;
     state._gainSecondary = null;
 
@@ -1286,6 +1265,7 @@ function completeCrossfade(nextIdx, file, item) {
     updateMiniPlayer();
     state.parsedLyrics = null;
     state.currentLyricsIndex = -1;
+    state.coverPalette = null;
     if (vizManager) vizManager.notifyLyricsUpdate({ currentLine: '', currentIndex: -1, lines: [] });
 
     const trackMeta = {
@@ -1311,32 +1291,15 @@ function completeCrossfade(nextIdx, file, item) {
         }
     });
 
-    // 更新歌词和封面
-    loadEmbeddedLyrics(file).then(embeddedLoaded => {
-        if (!embeddedLoaded && state.autoLoadLrc && item.path) {
-            return tryLoadExternalLrc(item.path);
-        }
-        return embeddedLoaded;
-    }).then(anyLoaded => {
-        if (!anyLoaded) renderLyrics();
-    }).catch(() => renderLyrics());
-    loadCoverArt(file, item.path).then((picture) => {
-        trackMeta.coverUrl = state.coverUrl;
-        return loadCoverPalette(file, picture);
-    }).then((palette) => {
-        if (palette) {
-            state.coverPalette = palette;
-            trackMeta.coverPalette = palette;
-        }
-        notifyTrack();
-    }).catch(() => {});
+    updateTrackLyrics(file, item.path, trackToken);
+    updateTrackCover(file, trackToken, trackMeta, notifyTrack);
 
     renderPlaylist();
     renderHomeList();
 }
 
 function cancelCrossfade() {
-    state._crossfadeActive = false;
+    state._crossfadeToken = null;
     if (state._crossfadeTimeout) {
         clearTimeout(state._crossfadeTimeout);
         state._crossfadeTimeout = null;
@@ -1355,6 +1318,10 @@ function cleanupSecondaryElement() {
         state._secondaryElement.src = '';
         state._secondaryElement.load();
         state._secondaryElement = null;
+    }
+    if (state._secondaryBlobUrl) {
+        URL.revokeObjectURL(state._secondaryBlobUrl);
+        state._secondaryBlobUrl = null;
     }
     if (state._secondarySource) {
         state._secondarySource.disconnect();
@@ -1393,8 +1360,7 @@ function updateLoopBtnIcon() {
 // ─── Settings ───
 
 function persistSettings() {
-    if (!window.electronAPI?.saveSettings) return;
-    window.electronAPI.saveSettings({
+    desktop?.saveSettings({
         loopMode: state.loopMode,
         shuffleOn: state.shuffleOn,
         fftSize: state.fftSize,
@@ -1408,9 +1374,10 @@ function persistSettings() {
 }
 
 async function restoreSettings() {
-    if (!window.electronAPI?.getSettings) return;
+    if (!desktop) return;
     try {
-        const settings = await window.electronAPI.getSettings();
+        const settings = await desktop.getSettings();
+        if (typeof settings.volume === 'number') els.volumeSlider.value = settings.volume;
         if (settings.loopMode) state.loopMode = settings.loopMode;
         if (typeof settings.shuffleOn === 'boolean') state.shuffleOn = settings.shuffleOn;
         if (settings.fftSize) state.fftSize = settings.fftSize;
@@ -1422,7 +1389,10 @@ async function restoreSettings() {
         if (settings.vizStyle) state.vizStyle = settings.vizStyle;
         updateLoopBtnIcon();
         els.shuffleBtn.classList.toggle('active-mode', state.shuffleOn);
-    } catch (_) {}
+        return settings;
+    } catch (err) {
+        console.error('恢复设置失败:', err);
+    }
 }
 
 function toggleSettingsPanel(show) {
@@ -1499,28 +1469,15 @@ export async function loadVisualizersList() {
         }
     ];
 
-    if (window.electronAPI?.listVisualizers) {
+    state.visualizersList = [...defaultList, ...bundledPresetList];
+    if (desktop) {
         try {
-            const externalList = await window.electronAPI.listVisualizers();
-            // Electron reports templates from the user data directory as file:// URLs.
-            // Prefer the bundled HTML for shipped examples so the SDK can be injected
-            // into the sandbox even when the host page is served by Vite over http://.
-            const bundledById = new Map(bundledPresetList.map(item => [item.id, item]));
-            const externalIds = new Set(externalList.map(item => item.id));
-            const mergedExternal = externalList.map(item => {
-                const bundled = bundledById.get(item.id);
-                return bundled
-                    ? { ...item, ...bundled, entryUrl: undefined, isBuiltIn: true }
-                    : item;
-            });
-            const missingBundled = bundledPresetList.filter(item => !externalIds.has(item.id));
-            state.visualizersList = [...defaultList, ...mergedExternal, ...missingBundled];
-        } catch (e) {
-            console.error('加载外置可视化列表失败:', e);
-            state.visualizersList = [...defaultList, ...bundledPresetList];
+            const builtInIds = new Set(state.visualizersList.map(item => item.id));
+            const external = await desktop.listVisualizers();
+            state.visualizersList.push(...external.filter(item => !builtInIds.has(item.id.toLowerCase())));
+        } catch (err) {
+            console.error('加载外置可视化列表失败:', err);
         }
-    } else {
-        state.visualizersList = [...defaultList, ...bundledPresetList];
     }
 
     renderVizSwitcherList();
@@ -1530,13 +1487,13 @@ export async function loadVisualizersList() {
         persistSettings();
     }
     if (vizManager) {
-        await vizManager.loadVisualizer(selected || defaultList[0]);
+        await applySelectedVisualizer(selected || defaultList[0]);
     }
 }
 
 function renderVizSwitcherList() {
     if (!els.vizSwitcherList) return;
-    els.vizSwitcherList.innerHTML = '';
+    els.vizSwitcherList.replaceChildren();
 
     state.visualizersList.forEach(item => {
         const option = document.createElement('div');
@@ -1575,19 +1532,20 @@ function renderVizSwitcherList() {
             lockedTag.className = 'viz-option-tag locked';
             lockedTag.textContent = '锁定';
             option.appendChild(lockedTag);
-        } else if (window.electronAPI?.deleteVisualizer && !item.isBuiltIn) {
+        } else if (desktop && !item.isBuiltIn) {
             const delBtn = document.createElement('button');
             delBtn.className = 'viz-option-delete';
             delBtn.title = '删除此可视化效果';
             delBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>';
             delBtn.addEventListener('click', async (e) => {
                 e.stopPropagation();
-                if (confirm(`确定要删除可视化模版 “${item.name}” 吗？`)) {
-                    await window.electronAPI.deleteVisualizer(item.id);
-                    if (state.vizStyle === item.id) {
-                        selectVisualizer('radial');
-                    }
+                try {
+                    if (!await desktop.confirm(`确定要删除可视化模板 “${item.name}” 吗？`)) return;
+                    await desktop.deleteVisualizer(item.id);
                     await loadVisualizersList();
+                } catch (err) {
+                    console.error('删除可视化效果失败:', err);
+                    showError('删除可视化效果失败');
                 }
             });
             option.appendChild(delBtn);
@@ -1607,13 +1565,19 @@ export async function selectVisualizer(vizId) {
     persistSettings();
 
     const selected = state.visualizersList.find(v => v.id === vizId) || { id: 'radial' };
-    if (vizManager) {
-        await vizManager.loadVisualizer(selected);
+    return applySelectedVisualizer(selected);
+}
+
+async function applySelectedVisualizer(selected) {
+    const loaded = await vizManager.loadVisualizer(selected);
+    if (loaded === false) {
+        await selectVisualizer('radial');
     }
+    return loaded;
 }
 
 async function handleImportVisualizer() {
-    if (!window.electronAPI?.importVisualizerDialog) {
+    if (!desktop) {
         // Fallback for Web browser upload
         const input = document.createElement('input');
         input.type = 'file';
@@ -1644,24 +1608,28 @@ async function handleImportVisualizer() {
     }
 
     try {
-        const res = await window.electronAPI.importVisualizerDialog();
-        if (res && res.success) {
+        const id = await desktop.importVisualizer();
+        if (id) {
             await loadVisualizersList();
-            selectVisualizer(res.id);
-            showError('可视化效果导入成功！');
+            if (await selectVisualizer(id)) showError('可视化效果导入成功！');
         }
     } catch (e) {
         console.error('导入可视化失败:', e);
-        showError('导入失败，请检查文件格式');
+        showError(typeof e === 'string' ? e : '导入失败，请检查文件格式');
     }
 }
 
 async function handleOpenVisualizersFolder() {
-    if (!window.electronAPI?.openVisualizersFolder) {
+    if (!desktop) {
         showError('仅在桌面客户端中支持打开文件夹');
         return;
     }
-    await window.electronAPI.openVisualizersFolder();
+    try {
+        await desktop.openVisualizersFolder();
+    } catch (err) {
+        console.error('打开可视化文件夹失败:', err);
+        showError('打开可视化文件夹失败');
+    }
 }
 
 function compareVersions(a, b) {
@@ -1705,7 +1673,8 @@ async function handleCheckUpdate() {
             }
 
             const downloadLink = document.createElement('a');
-            downloadLink.href = typeof manifest.url === 'string' && manifest.url ? manifest.url : REPO_URL;
+            const url = new URL(typeof manifest.url === 'string' && manifest.url ? manifest.url : REPO_URL, REPO_URL);
+            downloadLink.href = ['http:', 'https:'].includes(url.protocol) ? url.href : REPO_URL;
             downloadLink.target = '_blank';
             downloadLink.rel = 'noopener noreferrer';
             downloadLink.textContent = '点击前往下载';
@@ -1785,12 +1754,11 @@ function handleSettingsClick(e) {
 
 // ─── External LRC ───
 
-async function tryLoadExternalLrc(filePath) {
-    if (!filePath || !window.electronAPI?.readLrcFile) return false;
-    const lrcPath = filePath.replace(/\.[^.]+$/, '.lrc');
+async function tryLoadExternalLrc(filePath, trackToken) {
+    if (!filePath || !desktop) return false;
     try {
-        const raw = await window.electronAPI.readLrcFile(lrcPath);
-        if (raw) return applyLyrics(raw);
+        const raw = await desktop.readLrc(filePath);
+        if (raw && trackToken === state._trackToken) return applyLyrics(raw);
     } catch (_) {}
     return false;
 }
@@ -1973,70 +1941,103 @@ export function showPlayerPage() {
 
 async function handleMonitorMode() {
     if (state.monitorMode) return;
-
+    els.monitorBtn.disabled = true;
     let stream;
     try {
-        if (window.electronAPI?.getDesktopSources) {
-            // Electron: use desktopCapturer to get system audio
-            const sources = await window.electronAPI.getDesktopSources();
-            const screen = sources.find(s => s.id.startsWith('screen:')) || sources[0];
-            if (!screen) {
-                showError('未找到可捕获的音频源');
+        if (desktop?.supportsNativeMonitor) {
+            ensureAudioContext();
+            await state.audioContext.resume();
+            await startNativeMonitor();
+            return;
+        }
+        if (!navigator.mediaDevices?.getDisplayMedia) {
+            showError('当前环境不支持系统音频监听');
+            return;
+        }
+        stream = await navigator.mediaDevices.getDisplayMedia({
+            audio: true,
+            video: { width: 1, height: 1, frameRate: 1 }
+        });
+        const [audioTrack] = stream.getAudioTracks();
+        if (!audioTrack) {
+            stream.getTracks().forEach(track => track.stop());
+            showError('未检测到音频，请选择包含音频的窗口或标签页');
+            return;
+        }
+        stream.getVideoTracks().forEach(track => track.stop());
+        ensureAudioContext();
+        await state.audioContext.resume();
+        await enterMonitorMode(state.audioContext.createMediaStreamSource(stream));
+        state._monitorStream = stream;
+        audioTrack.addEventListener('ended', exitMonitorMode, { once: true });
+    } catch (err) {
+        stream?.getTracks().forEach(track => track.stop());
+        if (err.name !== 'NotAllowedError' && err.name !== 'AbortError') {
+            console.error('系统音频监听失败:', err);
+            showError('无法监听系统音频，请检查音频输出设备');
+        }
+    } finally {
+        els.monitorBtn.disabled = false;
+    }
+}
+
+async function startNativeMonitor() {
+    const context = state.audioContext;
+    const input = context.createGain();
+    let stopped = false;
+    let active = false;
+    let failed = false;
+    let sampleRate = 0;
+    let nextTime = 0;
+    const stop = () => {
+        stopped = true;
+        desktop.stopMonitor().catch(err => console.error('停止系统音频监听失败:', err));
+    };
+    try {
+        sampleRate = await desktop.startMonitor((data) => {
+            if (stopped) return;
+            const bytes = data instanceof ArrayBuffer ? data : Uint8Array.from(data).buffer;
+            if (!bytes.byteLength) {
+                failed = true;
+                if (active) {
+                    exitMonitorMode();
+                    showError('系统音频监听已停止');
+                }
                 return;
             }
-            stream = await navigator.mediaDevices.getUserMedia({
-                audio: {
-                    mandatory: {
-                        chromeMediaSource: 'desktop',
-                        chromeMediaSourceId: screen.id
-                    }
-                },
-                video: {
-                    mandatory: {
-                        chromeMediaSource: 'desktop',
-                        chromeMediaSourceId: screen.id,
-                        minWidth: 1,
-                        maxWidth: 1,
-                        minHeight: 1,
-                        maxHeight: 1
-                    }
-                }
-            });
-        } else {
-            // Browser: use getDisplayMedia
-            stream = await navigator.mediaDevices.getDisplayMedia({
-                audio: true,
-                video: { width: 1, height: 1, frameRate: 1 }
-            });
-        }
-    } catch {
-        return;
+            if (!active || context.state !== 'running') return;
+            const now = context.currentTime;
+            if (nextTime > now + 0.12) return;
+            if (nextTime < now) nextTime = now + 0.04;
+            const samples = new Float32Array(bytes);
+            const buffer = context.createBuffer(1, samples.length, sampleRate);
+            buffer.copyToChannel(samples, 0);
+            const source = context.createBufferSource();
+            source.buffer = buffer;
+            source.connect(input);
+            source.onended = () => source.disconnect();
+            source.start(nextTime);
+            nextTime += buffer.duration;
+        });
+        if (failed) throw new Error('系统音频监听已停止');
+        await enterMonitorMode(input);
+        state._stopNativeMonitor = stop;
+        const silent = context.createGain();
+        silent.gain.value = 0;
+        state.analyser.connect(silent).connect(context.destination);
+        active = true;
+    } catch (err) {
+        stop();
+        throw err;
     }
+}
 
-    const audioTracks = stream.getAudioTracks();
-    if (audioTracks.length === 0) {
-        stream.getTracks().forEach(t => t.stop());
-        showError('未检测到音频，请选择包含音频的窗口或标签页');
-        return;
-    }
-
-    stream.getVideoTracks().forEach(t => t.stop());
-
-    if (state.audioElement) {
-        await cleanupAudio();
-    }
-
-    ensureAudioContext();
-
+async function enterMonitorMode(source) {
+    if (state.audioElement) await cleanupAudio();
     // 监听模式：断开 analyserGain，直接连 source→analyser
-    if (state._analyserGain) state._analyserGain.disconnect();
+    state._analyserGain.disconnect();
     state.analyser.disconnect();
-
-    const source = state.audioContext.createMediaStreamSource(stream);
     source.connect(state.analyser);
-    // 不连接 destination —— 系统已在播放音频，只需 FFT 数据做可视化
-
-    state._monitorStream = stream;
     state._monitorSource = source;
     state.monitorMode = true;
 
@@ -2047,12 +2048,13 @@ async function handleMonitorMode() {
     els.progressContainer.style.display = 'none';
     state.onHomePage = false;
 
-    audioTracks[0].addEventListener('ended', exitMonitorMode);
 }
 
 function exitMonitorMode() {
     if (!state.monitorMode) return;
     state.monitorMode = false;
+    state._stopNativeMonitor?.();
+    state._stopNativeMonitor = null;
 
     if (state._monitorStream) {
         state._monitorStream.getTracks().forEach(t => t.stop());

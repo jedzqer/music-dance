@@ -6,8 +6,8 @@
 
 ## 1. 概览与运行机制
 
-预设运行在带有沙箱保护的 `<iframe>` 中（`sandbox="allow-scripts allow-same-origin"`）。
-宿主在预设加载完成后自动注入全局对象：
+预设运行在带有独立来源的沙箱 `<iframe>` 中（`sandbox="allow-scripts"`）。
+宿主在预设脚本执行前提供全局对象，并在页面完成加载时触发 `musicdance-ready`：
 
 ```javascript
 window.$musicDance
@@ -79,7 +79,7 @@ if (window.$musicDance) {
 
 每帧由宿主渲染循环驱动（通常为 60fps ~ 144fps），回调接收一个 `frame` 对象。
 
-> ⚠️ **注意**：`frequencyData`、`timeDomainData` 及 `frequency.normalized` 为底层复用的 TypedArray。请在回调同步执行周期内读取，切勿异步持有或跨帧修改。
+> 请在回调中读取 `frequencyData`、`timeDomainData` 和 `frequency.normalized` 等 TypedArray，避免长期保留每帧的数据。
 
 ```javascript
 const unsubscribeFrame = window.$musicDance.onFrame((frame) => {
@@ -168,7 +168,7 @@ window.$musicDance.onTrackChange((track) => {
 | `title` | `string` | 曲目标题（若元数据无标题则降级为文件名） |
 | `artist` | `string` | 艺术家 / 歌手名称（可能为空字符串） |
 | `album` | `string` | 专辑名称（可能为空字符串） |
-| `coverUrl` | `string \| null` | 专辑封面图片 URL（通常为 `data:image/...` 或 `blob:...`，无封面时为 `null`） |
+| `coverUrl` | `string \| null` | 可直接用于 `<img>` 的专辑封面 URL，无封面时为 `null` |
 | `coverPalette` | `Object \| null` | 自动从封面提取的色调对象。格式为 `{ colors: [color1, color2] }`，其中颜色为 HEX 字符串（例如 `"#1e3a8a"`）；提取失败或无封面时为 `null` |
 
 ---
@@ -292,15 +292,11 @@ window.$musicDance.ui.setNativeUI({
 
 只有 5 个**必需**控件参与缺失判定。可选控件申报与否都不会触发兜底栏。
 
-### ⚠️ 关键陷阱：不能在脚本顶层 `extends`
+### 兼容旧版宿主
 
-SDK 在 iframe 加载完成**之后**才注入，晚于预设顶层脚本的执行。因此：
+旧版宿主在 iframe 加载完成后才注入 SDK。为同时支持旧版和新版，请在初始化函数中定义自定义播放栏：
 
 ```javascript
-// ❌ 错误：此时 window.$musicDance 还不存在，直接抛 TypeError
-class MyBar extends window.$musicDance.PlayerBar { /* ... */ }
-
-// ✅ 正确：放在 musicdance-ready 回调 / initVisualizer() 内
 function initVisualizer() {
     const sdk = window.$musicDance;
     class MyBar extends sdk.PlayerBar { /* ... */ }
